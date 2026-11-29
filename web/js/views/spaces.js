@@ -1,0 +1,265 @@
+// RIFQ · Spaces: list, group page (today, feed, members, settings), join
+import { S, sb, q, rpc, uid, today, loadWorkspaces, wsById, personalWs, occurrencesOn } from '../core.js';
+import { t, fmtDate, fmtNum, fmtRelative } from '../i18n.js';
+import { h, bdi, icon, field, sheet, confirmDialog, toast, toastError, busy, emptyState, ring } from '../ui.js';
+import { describeRule } from './activities.js';
+import { checkRow } from './today.js';
+
+const one = x => Array.isArray(x) ? (x[0] ?? null) : x;
+const EMOJIS = ['👥', '📖', '🕌', '🏃', '📚', '🏡', '💼', '🎓', '🌱', '💧', '🤝', '⭐'];
+const REACTIONS = [['encourage', '💪'], ['heart', '💚'], ['applause', '👏'], ['dua', '🤲']];
+
+const inviteLink = code => `${location.origin}${location.pathname}#/join/${code}`;
+
+// ───────── Spaces list ─────────
+export async function spacesView({ go }) {
+  await loadWorkspaces();
+  const groups = S.workspaces.filter(w => w.type !== 'personal');
+  const counts = groups.length ? await q(sb.from('workspace_members').select('workspace_id').in('workspace_id', groups.map(g => g.id))) : [];
+  const countOf = id => counts.filter(c => c.workspace_id === id).length;
+
+  const newBtn = h('button', { class: 'btn primary' }, icon('plus'), t('spaces.new_group'));
+  newBtn.onclick = () => newGroupSheet(go);
+  const joinBtn = h('button', { class: 'btn' }, t('spaces.join'));
+  joinBtn.onclick = () => joinCodeSheet(go);
+
+  return h('div', { class: 'page' },
+    h('div', { class: 'page-head' }, h('h1', null, t('spaces.title'))),
+    h('ul', { class: 'list' }, h('li', null, h('a', { class: 'list-item', href: '#/activities' },
+      h('span', { class: 'act-icon' }, '🔒'),
+      h('span', { class: 'act-text' }, h('span', { class: 'act-name' }, t('spaces.personal')), h('span', { class: 'act-meta' }, t('spaces.personal_hint'))),
+      icon('chev', 'ico dir')))),
+    h('div', { class: 'section-head' }, h('h2', null, t('spaces.groups')), h('div', { class: 'row gap' }, joinBtn, newBtn)),
+    groups.length ? h('ul', { class: 'list' }, groups.map(g => h('li', null, h('a', { class: 'list-item', href: `#/g/${g.id}` },
+      h('span', { class: 'act-icon' }, g.emoji || '👥'),
+      h('span', { class: 'act-text' }, h('span', { class: 'act-name' }, bdi(g.name)),
+        h('span', { class: 'act-meta' }, `${t('spaces.members')}: ${fmtNum(countOf(g.id))} · ${t('group.role_' + g.role)}`)),
+      icon('chev', 'ico dir')))))
+      : emptyState(t('spaces.groups'), t('spaces.empty')));
+}
+
+function newGroupSheet(go) {
+  let emoji = '👥';
+  const name = h('input', { type: 'text', maxlength: '80', required: true, dir: 'auto' });
+  const desc = h('textarea', { rows: '2', maxlength: '500', dir: 'auto' });
+  const picker = h('div', { class: 'icon-picker' });
+  const renderPicker = () => picker.replaceChildren(...EMOJIS.map(e => h('button', { type: 'button', class: e === emoji ? 'on' : '', onclick: () => { emoji = e; renderPicker(); } }, e)));
+  renderPicker();
+  const save = h('button', { class: 'btn primary block' }, t('spaces.create'));
+  const close = sheet(t('spaces.new_group'), [field(t('spaces.group_name'), name), picker, field(t('spaces.group_desc'), desc), save]);
+  save.onclick = busy(save, async () => {
+    if (!name.value.trim()) { name.focus(); throw { code: 'required' }; }
+    const id = await rpc('create_group', { p_name: name.value.trim(), p_description: desc.value.trim() || null, p_emoji: emoji });
+    await loadWorkspaces();
+    close(); go(`/g/${id}?tab=settings`);
+  });
+}
+
+function joinCodeSheet(go) {
+  const code = h('input', { type: 'text', maxlength: '8', autocapitalize: 'characters', dir: 'ltr', class: 'code-input', placeholder: 'ABCD2345' });
+  const btn = h('button', { class: 'btn primary block' }, t('spaces.join_btn'));
+  const close = sheet(t('spaces.join'), [field(t('spaces.code'), code), btn]);
+  btn.onclick = () => {
+    const c = code.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (c.length !== 8) { toast(t('err.invalid_invitation'), 'error'); return; }
+    close(); go(`/join/${c}`);
+  };
+}
+
+// ───────── Group page ─────────
+export async function groupView({ params, query, go, refresh }) {
+  const id = params[0];
+  if (!wsById(id)) await loadWorkspaces();
+  const ws = wsById(id);
+  if (!ws || ws.type === 'personal') { go('/spaces'); return h('div'); }
+  const isAdmin = ['owner', 'admin'].includes(ws.role);
+  const tab = ['today', 'feed', 'members', 'settings'].includes(query.tab) ? query.tab : 'today';
+  const body = h('div', { class: 'tab-body' });
+
+  const tabs = h('div', { class: 'tabs', role: 'tablist' }, ['today', 'feed', 'members', 'settings'].map(k =>
+    h('a', { role: 'tab', href: `#/g/${id}?tab=${k}`, class: k === tab ? 'on' : '', 'aria-selected': String(k === tab) }, t('group.' + k))));
+
+  const page = h('div', { class: 'page group' },
+    h('div', { class: 'group-head' },
+      h('span', { class: 'group-emoji' }, ws.emoji || '👥'),
+      h('div', null, h('h1', null, bdi(ws.name)), ws.description ? h('p', { class: 'muted' }, bdi(ws.description)) : null)),
+    tabs, body);
+
+  const renderers = { today: groupToday, feed: groupFeed, members: groupMembers, settings: groupSettings };
+  body.append(await renderers[tab]({ ws, isAdmin, go, refresh }));
+  return page;
+}
+
+async function groupToday({ ws, refresh }) {
+  const d = today();
+  const [acts, stats, occs] = await Promise.all([
+    q(sb.from('activities').select('*').eq('workspace_id', ws.id).eq('status', 'active').order('created_at')),
+    rpc('group_today', { p_ws: ws.id }),
+    occurrencesOn(d),
+  ]);
+  const statOf = aid => stats.find(s => s.activity_id === aid) || { participants: 0, done_now: 0, i_participate: false };
+  const myOcc = aid => occs.find(o => o.activity_id === aid);
+  const wrap = h('div', { class: 'stack' });
+  if (!acts.length) {
+    wrap.append(emptyState(t('group.no_activities'), null, h('a', { class: 'btn primary', href: `#/new?ws=${ws.id}` }, icon('plus'), t('group.add_activity'))));
+    return wrap;
+  }
+  wrap.append(h('ul', { class: 'act-list' }, acts.map(a => {
+    const s = statOf(a.id), mine = myOcc(a.id);
+    const summary = h('div', { class: 'group-stat' },
+      ring(s.done_now, s.participants || 1, { size: 28, done: s.participants > 0 && s.done_now === s.participants }),
+      h('span', null, `${fmtNum(s.done_now)}/${fmtNum(s.participants)} ${t('group.done_today')}`));
+    if (mine) {
+      const row = checkRow(mine, { day: d, onChange: refresh });
+      row.querySelector('.act-text')?.append(summary);
+      return row;
+    }
+    const jb = h('button', { class: 'btn small' }, t('act.join'));
+    jb.onclick = busy(jb, async () => { await rpc('join_activity', { p_id: a.id }); refresh(); });
+    return h('li', { class: 'act-row' },
+      h('a', { class: 'act-main', href: `#/activity/${a.id}` }, h('span', { class: 'act-icon' }, a.icon),
+        h('span', { class: 'act-text' }, h('span', { class: 'act-name' }, bdi(a.name)),
+          h('span', { class: 'act-meta' }, `${describeRule(a.rule, a)} · ${t('group.not_joined')}`), summary)),
+      jb);
+  })));
+  wrap.append(h('a', { class: 'btn ghost add-more', href: `#/new?ws=${ws.id}` }, icon('plus'), t('group.add_activity')));
+  return wrap;
+}
+
+async function groupFeed({ ws }) {
+  const items = await rpc('group_feed', { p_ws: ws.id, p_limit: 50 });
+  if (!items.length) return emptyState(t('group.feed_empty'));
+  const kinds = REACTIONS.filter(([k]) => k !== 'dua' || S.profile.religious_content);
+  return h('ul', { class: 'feed' }, items.map(it => {
+    const reacts = h('div', { class: 'reactions' });
+    const counts = { ...it.reactions }, mine = new Set(it.mine || []);
+    const renderReacts = () => reacts.replaceChildren(...kinds.map(([k, e]) => {
+      const b = h('button', { class: `react ${mine.has(k) ? 'on' : ''}`, 'aria-pressed': String(mine.has(k)), 'aria-label': t('react.' + k),
+        disabled: it.actor_id === uid() }, e, counts[k] ? h('span', null, fmtNum(counts[k])) : null);
+      b.onclick = async () => {
+        try {
+          const added = await rpc('toggle_reaction', { p_item: it.id, p_kind: k });
+          counts[k] = Math.max(0, (counts[k] || 0) + (added ? 1 : -1)); added ? mine.add(k) : mine.delete(k);
+          renderReacts();
+        } catch (e) { toastError(e); }
+      };
+      return b;
+    }));
+    renderReacts();
+    const verb = it.kind === 'completion' ? t('feed.completed') : it.kind === 'joined' ? t('feed.joined') : t('feed.created');
+    return h('li', { class: 'feed-item' },
+      h('span', { class: 'avatar' }, it.actor_emoji || '🙂'),
+      h('div', { class: 'feed-body' },
+        h('p', null, h('strong', null, bdi(it.actor_name || '—')), ' ', verb, ' ',
+          it.activity_name ? h('span', { class: 'feed-act' }, `${it.activity_icon || ''} `, bdi(it.activity_name)) : null),
+        h('span', { class: 'muted small' }, fmtRelative(it.created_at)),
+        it.kind === 'completion' ? reacts : null));
+  }));
+}
+
+async function groupMembers({ ws, isAdmin, refresh }) {
+  const rows = await q(sb.from('workspace_members').select('user_id, role, joined_at, profile:profiles(display_name, avatar_emoji)')
+    .eq('workspace_id', ws.id).order('joined_at'));
+  const isOwner = ws.role === 'owner';
+  return h('ul', { class: 'list' }, rows.map(r => {
+    const p = one(r.profile) || {};
+    const me = r.user_id === uid();
+    const canRemove = !me && (isOwner || (ws.role === 'admin' && r.role === 'member'));
+    const canRole = isOwner && !me && r.role !== 'owner';
+    const more = (canRemove || canRole) ? h('button', { class: 'icon-btn subtle', 'aria-label': t('common.more'), onclick: () => {
+      const btns = [];
+      if (canRole) {
+        const rb = h('button', { class: 'btn block' }, r.role === 'admin' ? t('group.make_member') : t('group.make_admin'));
+        rb.onclick = busy(rb, async () => { await rpc('set_member_role', { p_ws: ws.id, p_user: r.user_id, p_role: r.role === 'admin' ? 'member' : 'admin' }); close(); refresh(); });
+        btns.push(rb);
+      }
+      if (canRemove) {
+        const xb = h('button', { class: 'btn danger-ghost block' }, t('group.remove'));
+        xb.onclick = busy(xb, async () => {
+          if (!await confirmDialog(t('group.remove_confirm'), { danger: true })) return;
+          await rpc('remove_member', { p_ws: ws.id, p_user: r.user_id }); close(); refresh();
+        });
+        btns.push(xb);
+      }
+      const close = sheet(p.display_name || '', h('div', { class: 'stack' }, btns));
+    } }, icon('more')) : null;
+    return h('li', { class: 'list-item static' },
+      h('span', { class: 'avatar' }, p.avatar_emoji || '🙂'),
+      h('span', { class: 'act-text' }, h('span', { class: 'act-name' }, bdi(p.display_name || '—'), me ? h('small', null, ` (${t('group.you')})`) : null),
+        h('span', { class: 'act-meta' }, `${t('group.role_' + r.role)} · ${fmtDate(r.joined_at.slice(0, 10), { day: 'numeric', month: 'short', year: 'numeric' })}`)),
+      more);
+  }));
+}
+
+async function groupSettings({ ws, isAdmin, go, refresh }) {
+  const wrap = h('div', { class: 'stack' });
+  if (isAdmin) {
+    const invites = await q(sb.from('invitations').select('*').eq('workspace_id', ws.id).is('revoked_at', null)
+      .gt('expires_at', new Date().toISOString()).order('created_at', { ascending: false }));
+    const sec = h('section', { class: 'card-sec' }, h('h2', null, t('group.invite')));
+    const inv = invites[0];
+    if (inv) {
+      const link = inviteLink(inv.code);
+      const copy = h('button', { class: 'btn' }, icon('copy'), t('group.copy_link'));
+      copy.onclick = async () => { try { await navigator.clipboard.writeText(link); toast(t('group.copied')); } catch { prompt('', link); } };
+      const share = navigator.share ? h('button', { class: 'btn primary', onclick: () => navigator.share({ title: ws.name, text: `${ws.name} · RIFQ`, url: link }).catch(() => {}) }, icon('share'), t('group.share')) : null;
+      const revoke = h('button', { class: 'btn ghost small' }, t('group.revoke'));
+      revoke.onclick = busy(revoke, async () => { await rpc('revoke_invitation', { p_id: inv.id }); refresh(); });
+      sec.append(
+        h('p', { class: 'muted' }, t('group.invite_hint', { d: fmtDate(inv.expires_at.slice(0, 10), { day: 'numeric', month: 'long' }) })),
+        h('div', { class: 'invite-code', dir: 'ltr' }, inv.code.slice(0, 4) + ' ' + inv.code.slice(4)),
+        h('div', { class: 'row gap wrap' }, share, copy, revoke));
+    }
+    const nb = h('button', { class: 'btn ghost small' }, icon('plus'), t('group.new_code'));
+    nb.onclick = busy(nb, async () => { await rpc('create_invitation', { p_ws: ws.id }); refresh(); });
+    sec.append(nb);
+    wrap.append(sec);
+
+    const name = h('input', { type: 'text', maxlength: '80', value: ws.name, dir: 'auto' });
+    const desc = h('textarea', { rows: '2', maxlength: '500', dir: 'auto' }, ws.description || '');
+    const win = h('input', { type: 'number', min: '0', max: '365', value: String(ws.correction_window_days), dir: 'ltr' });
+    const save = h('button', { class: 'btn primary' }, t('common.save'));
+    save.onclick = busy(save, async () => {
+      await rpc('update_group', { p_ws: ws.id, p: { name: name.value, description: desc.value, correction_window_days: String(Math.max(0, Math.min(365, +win.value || 0))) } });
+      await loadWorkspaces(); toast(t('me.saved')); refresh();
+    });
+    wrap.append(h('section', { class: 'card-sec' }, h('h2', null, t('group.details')),
+      field(t('spaces.group_name'), name), field(t('spaces.group_desc'), desc), field(t('group.window'), win), save));
+  }
+  const leave = h('button', { class: 'btn danger-ghost' }, t('group.leave'));
+  leave.onclick = busy(leave, async () => {
+    if (!await confirmDialog(t('group.leave_confirm'), { danger: true, okLabel: t('group.leave') })) return;
+    await rpc('leave_group', { p_ws: ws.id });
+    await loadWorkspaces(); go('/spaces');
+  });
+  wrap.append(leave);
+  return wrap;
+}
+
+// ───────── Join ─────────
+export async function joinView({ params, go }) {
+  const code = params[0].toUpperCase();
+  try { localStorage.removeItem('rifq.pendingJoin'); } catch {}
+  let info;
+  try { info = await rpc('preview_invitation', { p_code: code }); }
+  catch (e) {
+    return h('div', { class: 'page narrow' }, emptyState(t('join.title'), t('err.' + e.code),
+      h('a', { class: 'btn', href: '#/spaces' }, t('nav.spaces'))));
+  }
+  const btn = h('button', { class: 'btn primary block' }, info.already_member ? t('join.open') : t('join.accept'));
+  btn.onclick = busy(btn, async () => {
+    const wsId = info.already_member ? info.workspace_id : await rpc('accept_invitation', { p_code: code });
+    await loadWorkspaces();
+    go(`/g/${wsId}`);
+  });
+  return h('div', { class: 'page narrow' },
+    h('div', { class: 'join-card' },
+      h('p', { class: 'eyebrow' }, t('join.title')),
+      h('span', { class: 'group-emoji xl' }, info.emoji || '👥'),
+      h('h1', null, bdi(info.name)),
+      info.description ? h('p', { class: 'muted' }, bdi(info.description)) : null,
+      h('p', null, `${t('join.members')}: ${fmtNum(info.member_count)}`),
+      info.already_member ? h('p', { class: 'note' }, t('join.already')) : null,
+      btn,
+      h('p', { class: 'muted small' }, t('me.privacy_note'))));
+}
