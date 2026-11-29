@@ -152,3 +152,25 @@ export function segmented(options, value, onChange) {
 }
 
 export const num = (n, opts) => fmtNum(n, opts);
+
+// Multi-select chip grid with a "select all / deselect all" toggle.
+// items: [{ id, icon, label }], picked: Set (mutated in place).
+export function chipPicker(items, picked) {
+  const chips = items.map(it => {
+    const b = h('button', { type: 'button', class: 'chip' }, h('span', { class: 'chip-ico' }, it.icon), bdi(it.label));
+    b.onclick = () => { picked.has(it.id) ? picked.delete(it.id) : picked.add(it.id); sync(); };
+    return [it.id, b];
+  });
+  const all = h('button', { type: 'button', class: 'link select-all' });
+  all.onclick = () => {
+    const every = items.every(it => picked.has(it.id));
+    items.forEach(it => every ? picked.delete(it.id) : picked.add(it.id));
+    sync();
+  };
+  function sync() {
+    for (const [id, b] of chips) { b.classList.toggle('on', picked.has(id)); b.setAttribute('aria-pressed', String(picked.has(id))); }
+    all.textContent = items.length && items.every(it => picked.has(it.id)) ? t('common.select_none') : t('common.select_all');
+  }
+  sync();
+  return h('div', { class: 'stack picker' }, items.length > 1 ? all : null, h('div', { class: 'chip-grid' }, chips.map(c => c[1])));
+}

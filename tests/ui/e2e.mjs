@@ -68,6 +68,9 @@ const expectText = async (page, text, name) => {
   await page.getByRole('button', { name: 'متابعة' }).click();
   await expectText(page, 'على ماذا تريد', 'onboarding step 4 (templates)');
   await page.screenshot({ path: `${SHOTS}/02-onboarding-ar.png` });
+  await page.getByRole('button', { name: 'تحديد الكل' }).click();
+  await page.getByRole('button', { name: 'إلغاء التحديد' }).click();
+  if (await page.locator('.chip.on').count()) errors.push('deselect all failed'); else ok('onboarding select/deselect all');
   for (const n of ['صلاة الفجر', 'شرب الماء', 'قراءة كتاب', 'أهم 3 أولويات', 'تمارين رياضية']) await page.getByRole('button', { name: n }).click();
   await page.getByRole('button', { name: 'ابدأ' }).click();
   await expectText(page, 'صباح الخير', 'today greeting', ).catch(async () => { await expectText(page, 'أمينة', 'today header'); });
@@ -96,6 +99,10 @@ const expectText = async (page, text, name) => {
   await page.screenshot({ path: `${SHOTS}/04b-today-cta-ar.png` });
   await page.locator('.cta-card').getByRole('button', { name: /تحدَّ صديقاً/ }).click();
   await expectText(page, 'في أي الأنشطة تتنافسان', 'challenge sheet lists my activities');
+  await page.getByRole('button', { name: 'تحديد الكل' }).click();
+  const offCount = await page.locator('.sheet .chip:not(.on)').count();
+  if (offCount) errors.push('select all left ' + offCount + ' unselected'); else ok('"select all" selects every activity');
+  await expectText(page, 'إلغاء التحديد', 'toggle switches to "deselect all"');
   await page.getByRole('button', { name: 'إنشاء التحدي ودعوة صديق' }).click();
   await expectText(page, 'ترتيب هذا الأسبوع', 'challenge group shows weekly ranking');
   await page.locator('a.btn.wa').first().waitFor({ timeout: 5000 });

@@ -1,7 +1,7 @@
 // RIFQ · Authentication & onboarding
 import { sb, S, rpc, uid, q, browserTz, loadProfile, personalWs, normalizeError } from '../core.js';
 import { t, setLocale, getLocale, LOCALES } from '../i18n.js';
-import { h, field, toast, toastError, busy, segmented } from '../ui.js';
+import { h, field, toast, toastError, busy, segmented, chipPicker } from '../ui.js';
 import { TEMPLATES, templateName } from '../templates.js';
 import { BRAND_SVG } from '../app.js';
 
@@ -146,13 +146,7 @@ export function onboardingView({ refresh }) {
       const skipBtn = h('button', { class: 'btn ghost block' }, t('onb.skip'));
       startBtn.onclick = () => finish(startBtn, true);
       skipBtn.onclick = () => finish(skipBtn, false);
-      const chips = h('div', { class: 'chip-grid' }, list.map(tpl => {
-        const b = h('button', { class: `chip ${st.picks.has(tpl.key) ? 'on' : ''}`, 'aria-pressed': String(st.picks.has(tpl.key)),
-          onclick: () => { st.picks.has(tpl.key) ? st.picks.delete(tpl.key) : st.picks.add(tpl.key);
-            b.classList.toggle('on'); b.setAttribute('aria-pressed', String(st.picks.has(tpl.key))); } },
-          h('span', { class: 'chip-ico' }, tpl.icon), templateName(tpl, getLocale()));
-        return b;
-      }));
+      const chips = chipPicker(list.map(tpl => ({ id: tpl.key, icon: tpl.icon, label: templateName(tpl, getLocale()) })), st.picks);
       return [h('h1', null, t('onb.pick')), h('p', { class: 'muted' }, t('onb.pick_hint')), chips,
         h('div', { class: 'stack sticky-actions' }, startBtn, skipBtn)];
     },

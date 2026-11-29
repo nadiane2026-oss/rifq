@@ -1,7 +1,7 @@
 // RIFQ · Spaces: list, group page (today, feed, members, settings), join
 import { S, sb, q, rpc, uid, today, addDays, weekStartOf, loadWorkspaces, wsById, personalWs, occurrencesOn } from '../core.js';
 import { t, fmtDate, fmtNum, fmtRelative, getLocale } from '../i18n.js';
-import { h, bdi, icon, field, sheet, confirmDialog, toast, toastError, busy, emptyState, ring } from '../ui.js';
+import { h, bdi, icon, field, sheet, confirmDialog, toast, toastError, busy, emptyState, ring, chipPicker } from '../ui.js';
 import { describeRule } from './activities.js';
 import { checkRow } from './today.js';
 
@@ -45,12 +45,7 @@ export async function challengeSheet(go) {
   const mine = await q(sb.from('activities').select('id, name, icon, category').eq('workspace_id', pws.id).eq('owner_id', uid()).eq('status', 'active').order('created_at'));
   const picked = new Set(mine.filter(a => !['religion', 'character'].includes(a.category)).slice(0, 3).map(a => a.id));
   const name = h('input', { type: 'text', maxlength: '80', value: t('challenge.default_name'), dir: 'auto' });
-  const chips = h('div', { class: 'chip-grid' }, mine.map(a => {
-    const b = h('button', { type: 'button', class: `chip ${picked.has(a.id) ? 'on' : ''}`, 'aria-pressed': String(picked.has(a.id)) },
-      h('span', { class: 'chip-ico' }, a.icon), bdi(a.name));
-    b.onclick = () => { picked.has(a.id) ? picked.delete(a.id) : picked.add(a.id); b.classList.toggle('on'); b.setAttribute('aria-pressed', String(picked.has(a.id))); };
-    return b;
-  }));
+  const chips = chipPicker(mine.map(a => ({ id: a.id, icon: a.icon, label: a.name })), picked);
   const go2 = h('button', { class: 'btn primary block' }, '🏆 ', t('challenge.create'));
   const close = sheet(t('challenge.cta_title'), [field(t('spaces.group_name'), name),
     mine.length ? h('div', { class: 'field' }, h('span', { class: 'field-label' }, t('challenge.pick')), h('span', { class: 'field-hint' }, t('challenge.pick_hint')), chips) : null,

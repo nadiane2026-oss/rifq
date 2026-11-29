@@ -1,6 +1,6 @@
 // RIFQ · Service worker: caches the app shell so it opens instantly and offline.
 // API calls to Supabase are never cached (always network).
-const VERSION = 'rifq-v2';
+const VERSION = 'rifq-v3';
 const SHELL = [
   './', './index.html', './css/app.css', './manifest.webmanifest',
   './js/app.js', './js/core.js', './js/config.js', './js/i18n.js', './js/ui.js', './js/templates.js',
