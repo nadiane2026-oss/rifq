@@ -12,7 +12,7 @@ const db = JSON.parse(localStorage.getItem('mock.db') || 'null') || {
     { id: OTHER, display_name: 'Sara', avatar_emoji: '🌸', locale: 'fr', timezone: 'Europe/Paris', week_start: 1, numeral_system: 'latn', religious_content: false, onboarded: true }],
   workspaces: [{ id: 'ws-p', type: 'personal', name: 'Personal', owner_id: ME, correction_window_days: 7, created_at: '2026-01-01T00:00:00Z' }],
   workspace_members: [{ workspace_id: 'ws-p', user_id: ME, role: 'owner', joined_at: '2026-01-01T00:00:00Z' }],
-  activities: [], activity_assignments: [], occurrences: [], completions: [], invitations: [], notifications: [], feed: [],
+  messages: [], activities: [], activity_assignments: [], occurrences: [], completions: [], invitations: [], notifications: [], feed: [],
 };
 const save = () => localStorage.setItem('mock.db', JSON.stringify(db));
 
@@ -130,6 +130,14 @@ const rpcs = {
   pause_activity: () => null, resume_activity: () => null, set_activity_archived: () => null, delete_activity: () => null,
   update_activity: () => null, leave_group: () => null,
   export_my_data: () => ({ profile: db.profiles[0] }),
+  send_message: ({ p_ws, p_body }) => { const m = { id: id('ms'), workspace_id: p_ws, author_id: ME, body: p_body.trim(), created_at: new Date().toISOString() }; db.messages.push(m); save(); return m; },
+  delete_message: ({ p_id }) => { db.messages = db.messages.filter(m => m.id !== p_id); save(); },
+  group_room_today: ({ p_ws }) => db.workspace_members.filter(m => m.workspace_id === p_ws).map(m => {
+    const p = db.profiles.find(x => x.id === m.user_id);
+    const acts = db.activities.filter(a => a.workspace_id === p_ws).map(a => a.id);
+    const done = db.completions.filter(c => c.user_id === m.user_id && acts.includes(c.activity_id) && c.status === 'done').length;
+    return { user_id: m.user_id, display_name: p.display_name, avatar_emoji: p.avatar_emoji, is_me: m.user_id === ME, done, due: acts.length };
+  }),
   share_activity_to_group: ({ p_activity, p_ws }) => {
     const a = db.activities.find(x => x.id === p_activity); a.workspace_id = p_ws; a.for_all_members = true;
     db.workspace_members.filter(m => m.workspace_id === p_ws && m.user_id !== ME).forEach(m => materialize(a, m.user_id));
@@ -158,6 +166,8 @@ export function createClient() {
       updateUser: async () => ({ error: null }),
     },
     from: table => new Query(table === 'feed_items' ? 'feed' : table),
+    channel: () => { const ch = { on: () => ch, subscribe: cb => { setTimeout(() => cb?.('SUBSCRIBED'), 10); return ch; } }; return ch; },
+    removeChannel: () => {},
     rpc: async (name, args) => {
       try { if (!rpcs[name]) throw { message: 'unknown rpc ' + name }; return { data: await rpcs[name](args || {}), error: null }; }
       catch (e) { return { data: null, error: { message: e.message || String(e) } }; }

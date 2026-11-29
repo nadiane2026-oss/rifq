@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0] - 2026-11-29
+### Added
+- **Room** (default group tab): each member's progress today as live rings, plus a real-time chat where messages and completed activities appear together, with reactions inline.
+- `messages` table (members-only RLS), `send_message` (rate-limited 30/min), `delete_message` (author or admin), `group_room_today`; Realtime enabled for `messages` and `feed_items`.
+- "Select all / deselect all" in the activity pickers.
+- Tests: DB suite for chat isolation and moderation; UI 49 checks.
+
 ## [0.2.0] - 2026-11-29
 ### Added
 - **Challenge a friend**: one tap from Today or Spaces creates a challenge group, moves chosen activities into it (history kept) and opens a WhatsApp / share / copy invite.

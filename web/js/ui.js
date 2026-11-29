@@ -42,6 +42,7 @@ export const ICON = {
   lock: P('<rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
   pause: P('<path d="M9 5v14M15 5v14"/>'),
   x: P('<path d="M6 6l12 12M18 6L6 18"/>'),
+  send: P('<path d="M4 12l16-8-6 16-2.5-6.5z"/><path d="M11.5 13.5L20 4"/>'),
 };
 export const icon = (name, cls = 'ico') => h('span', { class: cls, html: ICON[name] });
 

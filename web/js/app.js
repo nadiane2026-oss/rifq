@@ -100,8 +100,11 @@ export const BRAND_SVG = `<svg viewBox="0 0 32 32" aria-hidden="true"><rect widt
 
 // ───────── Router ─────────
 let routeSeq = 0;
+let leaveFns = [];
+const onLeave = fn => leaveFns.push(fn);
 export async function route() {
   const seq = ++routeSeq;
+  leaveFns.splice(0).forEach(fn => { try { fn(); } catch {} });
   if (!S.session) return renderAuth();
   if (!S.profile?.onboarded) return renderBare(onboardingView);
 
@@ -111,7 +114,7 @@ export async function route() {
   shell(match.nav);
   main.replaceChildren(loading());
   try {
-    const node = await match.view({ params: match.m.slice(1), query, go, refresh: route });
+    const node = await match.view({ params: match.m.slice(1), query, go, refresh: route, onLeave });
     if (seq !== routeSeq) return;
     main.replaceChildren(node);
     main.focus({ preventScroll: true });

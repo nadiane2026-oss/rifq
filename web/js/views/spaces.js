@@ -118,16 +118,17 @@ function joinCodeSheet(go) {
 }
 
 // ───────── Group page ─────────
-export async function groupView({ params, query, go, refresh }) {
+export async function groupView({ params, query, go, refresh, onLeave }) {
   const id = params[0];
   if (!wsById(id)) await loadWorkspaces();
   const ws = wsById(id);
   if (!ws || ws.type === 'personal') { go('/spaces'); return h('div'); }
   const isAdmin = ['owner', 'admin'].includes(ws.role);
-  const tab = ['today', 'feed', 'members', 'settings'].includes(query.tab) ? query.tab : 'today';
+  const TABS = ['room', 'today', 'members', 'settings'];
+  const tab = TABS.includes(query.tab) ? query.tab : 'room';
   const body = h('div', { class: 'tab-body' });
 
-  const tabs = h('div', { class: 'tabs', role: 'tablist' }, ['today', 'feed', 'members', 'settings'].map(k =>
+  const tabs = h('div', { class: 'tabs', role: 'tablist' }, TABS.map(k =>
     h('a', { role: 'tab', href: `#/g/${id}?tab=${k}`, class: k === tab ? 'on' : '', 'aria-selected': String(k === tab) }, t('group.' + k))));
 
   const page = h('div', { class: 'page group' },
@@ -137,8 +138,8 @@ export async function groupView({ params, query, go, refresh }) {
       isAdmin ? (() => { const b = h('button', { class: 'btn primary small' }, icon('plus'), t('group.invite')); b.onclick = busy(b, () => inviteSheet(ws)); return b; })() : null),
     tabs, body);
 
-  const renderers = { today: groupToday, feed: groupFeed, members: groupMembers, settings: groupSettings };
-  body.append(await renderers[tab]({ ws, isAdmin, go, refresh }));
+  const renderers = { room: groupRoom, today: groupToday, feed: groupFeed, members: groupMembers, settings: groupSettings };
+  body.append(await renderers[tab]({ ws, isAdmin, go, refresh, onLeave: onLeave || (() => {}) }));
   return page;
 }
 
@@ -211,6 +212,141 @@ async function leaderboard(ws) {
         h('small', null, t('board.score', { d: fmtNum(r.done), t: fmtNum(r.due) }))));
   })), h('p', { class: 'muted small' }, t('board.note')));
   return box;
+}
+
+
+// ───────── Room: everyone's progress today + live chat (messages & completions) ─────────
+const REACT_EMO = Object.fromEntries(REACTIONS);
+
+async function groupRoom({ ws, isAdmin, onLeave }) {
+  const [members, acts, msgs, feed] = await Promise.all([
+    q(sb.from('workspace_members').select('user_id, profile:profiles(display_name, avatar_emoji)').eq('workspace_id', ws.id)),
+    q(sb.from('activities').select('id, name, icon').eq('workspace_id', ws.id)),
+    q(sb.from('messages').select('id, author_id, body, created_at').eq('workspace_id', ws.id).order('created_at', { ascending: false }).limit(80)),
+    rpc('group_feed', { p_ws: ws.id, p_limit: 40 }),
+  ]);
+  const people = new Map(members.map(m => [m.user_id, one(m.profile) || {}]));
+  const actMap = new Map(acts.map(a => [a.id, a]));
+  const seen = new Set();
+
+  // Progress strip
+  const strip = h('div', { class: 'room-people', role: 'list' });
+  const loadProgress = async () => {
+    try {
+      const rows = await rpc('group_room_today', { p_ws: ws.id });
+      strip.replaceChildren(...rows.map(r => h('div', { class: `person ${r.is_me ? 'me' : ''}`, role: 'listitem',
+        'aria-label': `${r.display_name}: ${r.done}/${r.due}` },
+        h('div', { class: 'person-ring' }, ring(r.done, r.due || 1, { size: 58, done: r.due > 0 && r.done === r.due }),
+          h('span', { class: 'person-emoji' }, r.avatar_emoji || '🙂')),
+        h('span', { class: 'person-name' }, bdi(r.is_me ? t('group.you') : r.display_name)),
+        h('span', { class: 'person-score' }, r.due ? `${fmtNum(r.done)}/${fmtNum(r.due)}` : '—'))));
+    } catch {}
+  };
+  await loadProgress();
+
+  // Chat list
+  const list = h('ul', { class: 'chat', 'aria-live': 'polite' });
+  const scroller = h('div', { class: 'chat-scroll' }, list);
+  const empty = h('p', { class: 'muted center chat-empty' }, t('room.empty'));
+  const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+  const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
+
+  const timeOf = iso => new Intl.DateTimeFormat(document.documentElement.lang + '-u-nu-' + (S.profile.numeral_system || 'latn'), { hour: 'numeric', minute: '2-digit' }).format(new Date(iso));
+
+  const msgNode = m => {
+    const mine = m.author_id === uid(), p = people.get(m.author_id) || {};
+    const canDelete = mine || isAdmin;
+    const li = h('li', { class: `msg ${mine ? 'mine' : ''}`, 'data-id': m.id },
+      mine ? null : h('span', { class: 'avatar sm' }, p.avatar_emoji || '🙂'),
+      h('div', { class: 'bubble' },
+        mine ? null : h('span', { class: 'msg-author' }, bdi(p.display_name || '—')),
+        h('p', { class: 'msg-body', dir: 'auto' }, m.body),
+        h('span', { class: 'msg-time' }, timeOf(m.created_at))),
+      canDelete ? h('button', { class: 'icon-btn subtle msg-del', 'aria-label': t('room.delete'), onclick: async () => {
+        if (!await confirmDialog(t('room.delete_confirm'), { danger: true })) return;
+        try { await rpc('delete_message', { p_id: m.id }); li.remove(); } catch (e) { toastError(e); }
+      } }, icon('x')) : null);
+    return li;
+  };
+
+  const eventNode = f => {
+    const p = people.get(f.actor_id) || { display_name: f.actor_name, avatar_emoji: f.actor_emoji };
+    const a = actMap.get(f.activity_id) || { name: f.activity_name, icon: f.activity_icon };
+    const verb = f.kind === 'completion' ? t('feed.completed') : f.kind === 'joined' ? t('feed.joined') : t('feed.created');
+    const counts = { ...(f.reactions || {}) }, mine = new Set(f.mine || []);
+    const reacts = h('span', { class: 'event-reacts' });
+    const kinds = REACTIONS.filter(([k]) => k !== 'dua' || S.profile.religious_content);
+    const renderReacts = () => reacts.replaceChildren(...kinds.map(([k, e]) => {
+      const b = h('button', { class: `react xs ${mine.has(k) ? 'on' : ''}`, 'aria-label': t('react.' + k), 'aria-pressed': String(mine.has(k)),
+        disabled: f.actor_id === uid() }, e, counts[k] ? h('span', null, fmtNum(counts[k])) : null);
+      b.onclick = async () => {
+        try { const added = await rpc('toggle_reaction', { p_item: f.id, p_kind: k });
+          counts[k] = Math.max(0, (counts[k] || 0) + (added ? 1 : -1)); added ? mine.add(k) : mine.delete(k); renderReacts(); }
+        catch (e) { toastError(e); }
+      };
+      return b;
+    }));
+    renderReacts();
+    return h('li', { class: `event ${f.kind}`, 'data-id': f.id },
+      h('span', { class: 'event-line' }, `${p.avatar_emoji || '🙂'} `, h('strong', null, bdi(p.display_name || '—')), ` ${verb} `,
+        a.name ? h('span', null, `${a.icon || ''} `, bdi(a.name)) : null, h('span', { class: 'msg-time' }, ` · ${timeOf(f.created_at)}`)),
+      f.kind === 'completion' ? reacts : null);
+  };
+
+  const add = (item, { scroll = true } = {}) => {
+    const key = (item._t || 'm') + item.id;
+    if (seen.has(key)) return;
+    seen.add(key);
+    empty.remove();
+    const stick = atBottom();
+    list.append(item._t === 'f' ? eventNode(item) : msgNode(item));
+    if (scroll && (stick || item.author_id === uid())) toBottom();
+  };
+
+  const timeline = [...msgs.map(m => ({ ...m, _t: 'm' })), ...feed.filter(f => f.kind !== 'activity_created').map(f => ({ ...f, _t: 'f' }))]
+    .sort((x, y) => x.created_at.localeCompare(y.created_at));
+  timeline.forEach(i => add(i, { scroll: false }));
+  if (!timeline.length) list.after(empty);
+
+  // Composer
+  const input = h('textarea', { rows: '1', maxlength: '1000', dir: 'auto', placeholder: t('room.placeholder'), 'aria-label': t('room.placeholder') });
+  const send = h('button', { class: 'btn primary send', type: 'submit', 'aria-label': t('room.send') }, icon('send', 'ico dir'));
+  const grow = () => { input.style.height = 'auto'; input.style.height = Math.min(140, input.scrollHeight) + 'px'; };
+  input.addEventListener('input', grow);
+  const form = h('form', { class: 'composer' }, input, send);
+  const submit = async () => {
+    const body = input.value.trim();
+    if (!body || send.disabled) return;
+    send.disabled = true;
+    try { const m = await rpc('send_message', { p_ws: ws.id, p_body: body }); input.value = ''; grow(); add({ ...m, _t: 'm' }); }
+    catch (e) { toastError(e); }
+    finally { send.disabled = false; input.focus(); }
+  };
+  form.addEventListener('submit', e => { e.preventDefault(); submit(); });
+  input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(min-width: 900px)').matches) { e.preventDefault(); submit(); } });
+
+  // Live updates
+  const live = h('span', { class: 'live-dot', title: t('room.live') });
+  let channel = null;
+  try {
+    channel = sb.channel(`room-${ws.id}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `workspace_id=eq.${ws.id}` },
+        ({ new: m }) => add({ ...m, _t: 'm' }))
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'messages' },
+        ({ old }) => list.querySelector(`.msg[data-id="${old?.id}"]`)?.remove())
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'feed_items', filter: `workspace_id=eq.${ws.id}` },
+        ({ new: f }) => { if (f.kind !== 'activity_created') add({ ...f, _t: 'f', reactions: {}, mine: [] }); loadProgress(); })
+      .subscribe(status => live.classList.toggle('on', status === 'SUBSCRIBED'));
+  } catch {}
+  const poll = setInterval(loadProgress, 30000);
+  onLeave(() => { clearInterval(poll); if (channel) sb.removeChannel(channel); });
+
+  requestAnimationFrame(toBottom);
+  return h('div', { class: 'room' },
+    h('div', { class: 'section-head' }, h('h2', null, t('room.today')), h('span', { class: 'muted small row gap' }, live, t('room.live'))),
+    strip,
+    ws.rankings_enabled ? h('a', { class: 'link small', href: `#/g/${ws.id}?tab=today` }, '🏆 ', t('board.title')) : null,
+    scroller, form);
 }
 
 async function groupFeed({ ws }) {
