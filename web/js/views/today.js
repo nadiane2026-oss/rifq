@@ -3,6 +3,7 @@ import { S, rpc, today, addDays, dow, diffDays, monthStart, daysInMonth, addMont
   occurrencesOn, occurrencesBetween, progressOf, isDone, isOff, editable, wsById } from '../core.js';
 import { t, fmtDate, fmtHijri, fmtNum, fmtTime, weekdayName, isRTL } from '../i18n.js';
 import { h, bdi, icon, ring, sheet, toastError, emptyState, field, busy } from '../ui.js';
+import { challengeSheet } from './spaces.js';
 
 // ───────── Shared: one check-in row ─────────
 export function quickStep(a, target) {
@@ -211,10 +212,15 @@ export async function todayView({ query, go }) {
         h('ul', { class: 'act-list' }, list.map(o => checkRow(o, { day, onChange: render }))));
     });
 
-    container.replaceChildren(...[header, strip,
+    const hasGroup = S.workspaces.some(w => w.type !== 'personal');
+    const chalBtn = h('button', { class: hasGroup ? 'btn ghost' : 'btn primary' }, '🏆 ', hasGroup ? t('challenge.another') : t('challenge.button'));
+    chalBtn.onclick = busy(chalBtn, () => challengeSheet(go));
+    const cta = hasGroup ? h('div', { class: 'center row' }, chalBtn)
+      : h('section', { class: 'cta-card' }, h('div', null, h('h2', null, t('challenge.cta_title')), h('p', { class: 'muted' }, t('challenge.cta_body'))), chalBtn);
+    container.replaceChildren(...[header, strip, hasGroup ? null : cta,
       doneN === counted.length && counted.length ? h('p', { class: 'celebrate' }, icon('sprout'), t('today.all_done')) : null,
-      ...sections].filter(Boolean),
-      h('a', { class: 'btn ghost add-more', href: '#/new' }, icon('plus'), t('today.add')));
+      ...sections,
+      h('a', { class: 'btn ghost add-more', href: '#/new' }, icon('plus'), t('today.add')), hasGroup ? cta : null].filter(Boolean));
   };
   await render();
   return container;

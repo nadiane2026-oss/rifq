@@ -1,5 +1,7 @@
 # RIFQ · رِفْق
 
+**Live:** https://rifq-web.vercel.app
+
 **Grow together. Stay consistent. Live better. · معاً نلتزم، معاً نتطور.**
 
 A social discipline platform: build habits privately or with friends. Each member keeps their own record, and you choose what others can see.
@@ -14,6 +16,7 @@ Arabic (RTL), French and English from day one.
 - Pause and resume, archive, delete, edit (past history is never rewritten)
 - **Calendar** heat map and per-activity stats ("kept in a row", where rest days never break the count; 30-day rate)
 - **Groups**: invite link + 8-character code, shared activities with individual records, member progress grid, activity feed with supportive reactions, roles (owner/admin/member), correction window
+- **Challenge a friend** (WhatsApp invite) and a **weekly ranking** per group; worship and character are never ranked
 - Privacy per activity ("done/not done only" or "amounts too"); data export (JSON); account deletion with ownership hand-over
 - 40 templates across 11 categories, with Islamic templates that contain names only (no religious text)
 - Installable PWA, light/dark theme, Western or Eastern Arabic numerals, Hijri date (optional)

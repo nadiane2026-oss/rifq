@@ -77,7 +77,7 @@ export async function loadProfile() {
 
 export async function loadWorkspaces() {
   const rows = await q(sb.from('workspace_members')
-    .select('role, workspace:workspaces(id, type, name, emoji, description, owner_id, correction_window_days, created_at)')
+    .select('role, workspace:workspaces(id, type, name, emoji, description, owner_id, correction_window_days, rankings_enabled, created_at)')
     .eq('user_id', uid()));
   S.workspaces = rows.map(r => ({ ...one(r.workspace), role: r.role })).filter(w => w.id)
     .sort((a, b) => (a.type === 'personal' ? -1 : b.type === 'personal' ? 1 : a.created_at.localeCompare(b.created_at)));

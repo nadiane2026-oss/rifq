@@ -129,6 +129,20 @@ export async function activityDetailView({ params, go, refresh }) {
     actions.append(pb);
     if (paused) page.append(h('p', { class: 'note' }, `${t('act.paused_range')}: ${fmtDate(mine.paused_from)}${mine.paused_until ? ' – ' + fmtDate(mine.paused_until) : ''}`));
   }
+  const groupsList = S.workspaces.filter(w => w.type !== 'personal');
+  if (!isGroup && a.owner_id === uid() && a.status === 'active' && groupsList.length) {
+    const mv = h('button', { class: 'btn' }, '👥 ', t('act.share_group'));
+    mv.onclick = () => {
+      const close = sheet(t('act.share_group'), [h('p', { class: 'muted' }, t('act.share_group_hint')),
+        h('ul', { class: 'list' }, groupsList.map(g => {
+          const b = h('button', { class: 'list-item' }, h('span', { class: 'act-icon' }, g.emoji || '👥'),
+            h('span', { class: 'act-text' }, h('span', { class: 'act-name' }, bdi(g.name))), icon('chev', 'ico dir'));
+          b.onclick = busy(b, async () => { await rpc('share_activity_to_group', { p_activity: id, p_ws: g.id }); close(); go(`/g/${g.id}`); });
+          return h('li', null, b);
+        }))]);
+    };
+    actions.append(mv);
+  }
   if (manage) {
     const ab = h('button', { class: 'btn ghost' }, a.status === 'active' ? t('act.archive') : t('act.unarchive'));
     ab.onclick = busy(ab, async () => { await rpc('set_activity_archived', { p_id: id, p_archived: a.status === 'active' }); refresh(); });

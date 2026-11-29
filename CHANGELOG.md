@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0] - 2026-11-29
+### Added
+- **Challenge a friend**: one tap from Today or Spaces creates a challenge group, moves chosen activities into it (history kept) and opens a WhatsApp / share / copy invite.
+- **Weekly ranking** in groups: % of commitments kept this week per member, with medals. Religion and character categories are never ranked (enforced in SQL). Rest/excused days don't count against you, and today's open activities don't count as missed. Admins can turn ranking off.
+- "Move to a group" on any personal activity.
+- Migrations 3–4 (`group_leaderboard`, `rankings_enabled`, `share_activity_to_group`), tested on the live DB.
+- UI tests: 43 checks.
+
 ## [0.1.0] - 2026-11-29
 
 ### Added

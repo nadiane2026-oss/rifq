@@ -91,6 +91,24 @@ const expectText = async (page, text, name) => {
   await expectText(page, 'يوم عطلة', 'rest day marks activity off');
   await page.screenshot({ path: `${SHOTS}/04-today-ar.png`, fullPage: true });
 
+  // Challenge a friend from Today
+  await expectText(page, 'تحدَّ صديقاً', 'Today shows "challenge a friend" call to action');
+  await page.screenshot({ path: `${SHOTS}/04b-today-cta-ar.png` });
+  await page.locator('.cta-card').getByRole('button', { name: /تحدَّ صديقاً/ }).click();
+  await expectText(page, 'في أي الأنشطة تتنافسان', 'challenge sheet lists my activities');
+  await page.getByRole('button', { name: 'إنشاء التحدي ودعوة صديق' }).click();
+  await expectText(page, 'ترتيب هذا الأسبوع', 'challenge group shows weekly ranking');
+  await page.locator('a.btn.wa').first().waitFor({ timeout: 5000 });
+  const wa = await page.locator('a.btn.wa').first().getAttribute('href');
+  if (!wa.startsWith('https://wa.me/?text=') || !decodeURIComponent(wa).includes('#/join/')) errors.push('WhatsApp link malformed: ' + wa); else ok('WhatsApp invite link contains the join link');
+  await page.screenshot({ path: `${SHOTS}/04c-challenge-ar.png`, fullPage: true });
+  await page.keyboard.press('Escape');
+  await expectText(page, 'Sara', 'ranking lists both members');
+  await expectText(page, 'الصلاة والقرآن والأخلاق لا تدخل في الترتيب', 'ranking explains worship is excluded');
+  await page.screenshot({ path: `${SHOTS}/04d-ranking-ar.png`, fullPage: true });
+  await page.goto(BASE + '#/today');
+  await expectText(page, 'تحدَّ صديقاً آخر', 'Today keeps a smaller challenge button once in a group');
+
   // Past day via week strip
   await page.locator('.wday').nth(4).click();
   await expectText(page, 'أنت تشاهد يوماً سابقاً', 'week strip opens a past day');
@@ -128,7 +146,7 @@ const expectText = async (page, text, name) => {
   await page.getByRole('button', { name: /قراءة القرآن/ }).click();
   await page.getByRole('button', { name: 'إنشاء النشاط' }).click();
   await page.waitForTimeout(400);
-  const gid = await page.evaluate(() => JSON.parse(localStorage.getItem('mock.db')).workspaces.find(w => w.type === 'group').id);
+  const gid = await page.evaluate(() => JSON.parse(localStorage.getItem('mock.db')).workspaces.filter(w => w.type === 'group').at(-1).id);
   await page.goto(BASE + `#/g/${gid}`);
   await expectText(page, 'أنجزوا اليوم', 'group today shows member progress');
   await page.locator('.act-row').filter({ hasText: 'قراءة القرآن' }).getByRole('button', { name: /الكمية/ }).click();

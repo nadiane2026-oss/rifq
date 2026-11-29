@@ -92,7 +92,7 @@ const rpcs = {
   },
   set_override: ({ p_occurrence, p_override }) => { db.occurrences.find(x => x.id === p_occurrence).override = p_override; save(); },
   create_group: ({ p_name, p_description, p_emoji }) => {
-    const w = { id: id('ws'), type: 'group', name: p_name, description: p_description, emoji: p_emoji, owner_id: ME, correction_window_days: 7, created_at: new Date().toISOString() };
+    const w = { id: id('ws'), type: 'group', name: p_name, description: p_description, emoji: p_emoji, owner_id: ME, correction_window_days: 7, rankings_enabled: true, created_at: new Date().toISOString() };
     db.workspaces.push(w);
     db.workspace_members.push({ workspace_id: w.id, user_id: ME, role: 'owner', joined_at: new Date().toISOString() },
       { workspace_id: w.id, user_id: OTHER, role: 'member', joined_at: new Date().toISOString() });
@@ -130,6 +130,18 @@ const rpcs = {
   pause_activity: () => null, resume_activity: () => null, set_activity_archived: () => null, delete_activity: () => null,
   update_activity: () => null, leave_group: () => null,
   export_my_data: () => ({ profile: db.profiles[0] }),
+  share_activity_to_group: ({ p_activity, p_ws }) => {
+    const a = db.activities.find(x => x.id === p_activity); a.workspace_id = p_ws; a.for_all_members = true;
+    db.workspace_members.filter(m => m.workspace_id === p_ws && m.user_id !== ME).forEach(m => materialize(a, m.user_id));
+    db.feed.push({ id: id('fd'), workspace_id: p_ws, kind: 'activity_created', actor_id: ME, activity_id: a.id, created_at: new Date().toISOString() });
+    save();
+  },
+  group_leaderboard: ({ p_ws }) => db.workspace_members.filter(m => m.workspace_id === p_ws).map(m => {
+    const p = db.profiles.find(x => x.id === m.user_id);
+    const acts = db.activities.filter(a => a.workspace_id === p_ws && !['religion', 'character'].includes(a.category)).map(a => a.id);
+    const done = db.completions.filter(c => c.user_id === m.user_id && acts.includes(c.activity_id) && c.status === 'done').length;
+    return { user_id: m.user_id, display_name: p.display_name, avatar_emoji: p.avatar_emoji, is_me: m.user_id === ME, done, due: m.user_id === ME ? Math.max(done, 2) : 2 };
+  }),
 };
 
 export function createClient() {

@@ -1,6 +1,6 @@
 // RIFQ · Spaces: list, group page (today, feed, members, settings), join
-import { S, sb, q, rpc, uid, today, loadWorkspaces, wsById, personalWs, occurrencesOn } from '../core.js';
-import { t, fmtDate, fmtNum, fmtRelative } from '../i18n.js';
+import { S, sb, q, rpc, uid, today, addDays, weekStartOf, loadWorkspaces, wsById, personalWs, occurrencesOn } from '../core.js';
+import { t, fmtDate, fmtNum, fmtRelative, getLocale } from '../i18n.js';
 import { h, bdi, icon, field, sheet, confirmDialog, toast, toastError, busy, emptyState, ring } from '../ui.js';
 import { describeRule } from './activities.js';
 import { checkRow } from './today.js';
@@ -10,6 +10,60 @@ const EMOJIS = ['👥', '📖', '🕌', '🏃', '📚', '🏡', '💼', '🎓', 
 const REACTIONS = [['encourage', '💪'], ['heart', '💚'], ['applause', '👏'], ['dua', '🤲']];
 
 const inviteLink = code => `${location.origin}${location.pathname}#/join/${code}`;
+const WA_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm0 18.2c-1.5 0-3-.4-4.3-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.2-.4.2-.4.7-1.3.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5c-.2 0-.4.1-.6.3-.2.2-.8.8-.8 2s.8 2.3 1 2.5c.1.2 1.6 2.5 4 3.5 1.5.6 2.1.7 2.8.6.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.2-.3-.2-.5-.3z"/></svg>';
+
+// WhatsApp / native share / copy for one invitation code.
+export function inviteButtons(ws, code) {
+  const link = inviteLink(code);
+  const msg = t('group.invite_msg', { name: ws.name, link });
+  const wa = h('a', { class: 'btn wa', href: `https://wa.me/?text=${encodeURIComponent(msg)}`, target: '_blank', rel: 'noopener' },
+    h('span', { class: 'ico', html: WA_SVG }), t('group.whatsapp'));
+  const share = navigator.share ? h('button', { class: 'btn', onclick: () => navigator.share({ title: ws.name, text: msg }).catch(() => {}) }, icon('share'), t('group.share')) : null;
+  const copy = h('button', { class: 'btn' }, icon('copy'), t('group.copy_link'));
+  copy.onclick = async () => { try { await navigator.clipboard.writeText(link); toast(t('group.copied')); } catch { prompt('', link); } };
+  return h('div', { class: 'row gap wrap' }, wa, share, copy);
+}
+
+async function activeInvite(wsId) {
+  const rows = await q(sb.from('invitations').select('*').eq('workspace_id', wsId).is('revoked_at', null)
+    .gt('expires_at', new Date().toISOString()).order('created_at', { ascending: false }).limit(1));
+  return rows[0] || null;
+}
+
+export async function inviteSheet(ws) {
+  let inv = await activeInvite(ws.id);
+  if (!inv) { await rpc('create_invitation', { p_ws: ws.id }); inv = await activeInvite(ws.id); }
+  sheet(t('group.invite'), [
+    h('p', { class: 'muted' }, t('group.invite_hint', { d: fmtDate(inv.expires_at.slice(0, 10), { day: 'numeric', month: 'long' }) })),
+    h('div', { class: 'invite-code', dir: 'ltr' }, inv.code.slice(0, 4) + ' ' + inv.code.slice(4)),
+    inviteButtons(ws, inv.code)]);
+}
+
+// "Challenge a friend": create a group, move chosen personal activities into it, then invite.
+export async function challengeSheet(go) {
+  const pws = personalWs();
+  const mine = await q(sb.from('activities').select('id, name, icon, category').eq('workspace_id', pws.id).eq('owner_id', uid()).eq('status', 'active').order('created_at'));
+  const picked = new Set(mine.filter(a => !['religion', 'character'].includes(a.category)).slice(0, 3).map(a => a.id));
+  const name = h('input', { type: 'text', maxlength: '80', value: t('challenge.default_name'), dir: 'auto' });
+  const chips = h('div', { class: 'chip-grid' }, mine.map(a => {
+    const b = h('button', { type: 'button', class: `chip ${picked.has(a.id) ? 'on' : ''}`, 'aria-pressed': String(picked.has(a.id)) },
+      h('span', { class: 'chip-ico' }, a.icon), bdi(a.name));
+    b.onclick = () => { picked.has(a.id) ? picked.delete(a.id) : picked.add(a.id); b.classList.toggle('on'); b.setAttribute('aria-pressed', String(picked.has(a.id))); };
+    return b;
+  }));
+  const go2 = h('button', { class: 'btn primary block' }, '🏆 ', t('challenge.create'));
+  const close = sheet(t('challenge.cta_title'), [field(t('spaces.group_name'), name),
+    mine.length ? h('div', { class: 'field' }, h('span', { class: 'field-label' }, t('challenge.pick')), h('span', { class: 'field-hint' }, t('challenge.pick_hint')), chips) : null,
+    go2]);
+  go2.onclick = busy(go2, async () => {
+    const wsId = await rpc('create_group', { p_name: name.value.trim() || t('challenge.default_name'), p_description: null, p_emoji: '🏆' });
+    for (const id of picked) await rpc('share_activity_to_group', { p_activity: id, p_ws: wsId });
+    await loadWorkspaces();
+    close();
+    go(`/g/${wsId}`);
+    setTimeout(() => inviteSheet(wsById(wsId)).catch(toastError), 350);
+  });
+}
 
 // ───────── Spaces list ─────────
 export async function spacesView({ go }) {
@@ -23,8 +77,10 @@ export async function spacesView({ go }) {
   const joinBtn = h('button', { class: 'btn' }, t('spaces.join'));
   joinBtn.onclick = () => joinCodeSheet(go);
 
+  const chal = h('button', { class: 'btn primary' }, '🏆 ', t('challenge.button'));
+  chal.onclick = busy(chal, () => challengeSheet(go));
   return h('div', { class: 'page' },
-    h('div', { class: 'page-head' }, h('h1', null, t('spaces.title'))),
+    h('div', { class: 'page-head' }, h('h1', null, t('spaces.title')), chal),
     h('ul', { class: 'list' }, h('li', null, h('a', { class: 'list-item', href: '#/activities' },
       h('span', { class: 'act-icon' }, '🔒'),
       h('span', { class: 'act-text' }, h('span', { class: 'act-name' }, t('spaces.personal')), h('span', { class: 'act-meta' }, t('spaces.personal_hint'))),
@@ -82,7 +138,8 @@ export async function groupView({ params, query, go, refresh }) {
   const page = h('div', { class: 'page group' },
     h('div', { class: 'group-head' },
       h('span', { class: 'group-emoji' }, ws.emoji || '👥'),
-      h('div', null, h('h1', null, bdi(ws.name)), ws.description ? h('p', { class: 'muted' }, bdi(ws.description)) : null)),
+      h('div', { style: { flex: '1', minWidth: '0' } }, h('h1', null, bdi(ws.name)), ws.description ? h('p', { class: 'muted' }, bdi(ws.description)) : null),
+      isAdmin ? (() => { const b = h('button', { class: 'btn primary small' }, icon('plus'), t('group.invite')); b.onclick = busy(b, () => inviteSheet(ws)); return b; })() : null),
     tabs, body);
 
   const renderers = { today: groupToday, feed: groupFeed, members: groupMembers, settings: groupSettings };
@@ -100,6 +157,7 @@ async function groupToday({ ws, refresh }) {
   const statOf = aid => stats.find(s => s.activity_id === aid) || { participants: 0, done_now: 0, i_participate: false };
   const myOcc = aid => occs.find(o => o.activity_id === aid);
   const wrap = h('div', { class: 'stack' });
+  if (ws.rankings_enabled) wrap.append(await leaderboard(ws));
   if (!acts.length) {
     wrap.append(emptyState(t('group.no_activities'), null, h('a', { class: 'btn primary', href: `#/new?ws=${ws.id}` }, icon('plus'), t('group.add_activity'))));
     return wrap;
@@ -124,6 +182,40 @@ async function groupToday({ ws, refresh }) {
   })));
   wrap.append(h('a', { class: 'btn ghost add-more', href: `#/new?ws=${ws.id}` }, icon('plus'), t('group.add_activity')));
   return wrap;
+}
+
+async function leaderboard(ws) {
+  const d = today(), from = weekStartOf(d);
+  const box = h('section', { class: 'board' }, h('div', { class: 'section-head' }, h('h2', null, '🏆 ', t('board.title')),
+    h('span', { class: 'muted small' }, `${fmtDate(from, { day: 'numeric', month: 'short' })} – ${fmtDate(addDays(from, 6), { day: 'numeric', month: 'short' })}`)));
+  let rows;
+  try { rows = await rpc('group_leaderboard', { p_ws: ws.id, p_from: from, p_to: d }); }
+  catch (e) { box.append(h('p', { class: 'muted' }, t('err.' + e.code))); return box; }
+  if (rows.length < 2) {
+    box.append(h('p', { class: 'muted' }, t('board.alone')));
+    if (['owner', 'admin'].includes(ws.role)) {
+      const inv = await activeInvite(ws.id);
+      if (inv) box.append(inviteButtons(ws, inv.code));
+    }
+    return box;
+  }
+  const pct = r => r.due ? r.done / r.due : 0;
+  rows.sort((a, b) => pct(b) - pct(a) || b.done - a.done || a.display_name.localeCompare(b.display_name));
+  let rank = 0, prev = null;
+  box.append(h('ol', { class: 'board-list' }, rows.map((r, i) => {
+    const key = `${pct(r)}|${r.done}`;
+    if (key !== prev) { rank = i + 1; prev = key; }
+    const medal = r.done ? ({ 1: '🥇', 2: '🥈', 3: '🥉' }[rank] || fmtNum(rank)) : '·';
+    return h('li', { class: `board-row ${r.is_me ? 'me' : ''}` },
+      h('span', { class: 'board-rank' }, medal),
+      h('span', { class: 'avatar sm' }, r.avatar_emoji || '🙂'),
+      h('span', { class: 'board-main' },
+        h('span', { class: 'board-name' }, bdi(r.display_name), r.is_me ? h('small', null, ` (${t('group.you')})`) : null),
+        h('span', { class: 'board-bar' }, h('i', { style: { width: `${Math.round(pct(r) * 100)}%` } }))),
+      h('span', { class: 'board-score' }, h('strong', null, r.due ? fmtNum(pct(r), { style: 'percent' }) : '—'),
+        h('small', null, t('board.score', { d: fmtNum(r.done), t: fmtNum(r.due) }))));
+  })), h('p', { class: 'muted small' }, t('board.note')));
+  return box;
 }
 
 async function groupFeed({ ws }) {
@@ -199,16 +291,12 @@ async function groupSettings({ ws, isAdmin, go, refresh }) {
     const sec = h('section', { class: 'card-sec' }, h('h2', null, t('group.invite')));
     const inv = invites[0];
     if (inv) {
-      const link = inviteLink(inv.code);
-      const copy = h('button', { class: 'btn' }, icon('copy'), t('group.copy_link'));
-      copy.onclick = async () => { try { await navigator.clipboard.writeText(link); toast(t('group.copied')); } catch { prompt('', link); } };
-      const share = navigator.share ? h('button', { class: 'btn primary', onclick: () => navigator.share({ title: ws.name, text: `${ws.name} · RIFQ`, url: link }).catch(() => {}) }, icon('share'), t('group.share')) : null;
       const revoke = h('button', { class: 'btn ghost small' }, t('group.revoke'));
       revoke.onclick = busy(revoke, async () => { await rpc('revoke_invitation', { p_id: inv.id }); refresh(); });
       sec.append(
         h('p', { class: 'muted' }, t('group.invite_hint', { d: fmtDate(inv.expires_at.slice(0, 10), { day: 'numeric', month: 'long' }) })),
         h('div', { class: 'invite-code', dir: 'ltr' }, inv.code.slice(0, 4) + ' ' + inv.code.slice(4)),
-        h('div', { class: 'row gap wrap' }, share, copy, revoke));
+        inviteButtons(ws, inv.code), revoke);
     }
     const nb = h('button', { class: 'btn ghost small' }, icon('plus'), t('group.new_code'));
     nb.onclick = busy(nb, async () => { await rpc('create_invitation', { p_ws: ws.id }); refresh(); });
@@ -218,13 +306,17 @@ async function groupSettings({ ws, isAdmin, go, refresh }) {
     const name = h('input', { type: 'text', maxlength: '80', value: ws.name, dir: 'auto' });
     const desc = h('textarea', { rows: '2', maxlength: '500', dir: 'auto' }, ws.description || '');
     const win = h('input', { type: 'number', min: '0', max: '365', value: String(ws.correction_window_days), dir: 'ltr' });
+    const rank = h('input', { type: 'checkbox', checked: ws.rankings_enabled });
     const save = h('button', { class: 'btn primary' }, t('common.save'));
     save.onclick = busy(save, async () => {
-      await rpc('update_group', { p_ws: ws.id, p: { name: name.value, description: desc.value, correction_window_days: String(Math.max(0, Math.min(365, +win.value || 0))) } });
+      await rpc('update_group', { p_ws: ws.id, p: { name: name.value, description: desc.value, rankings_enabled: rank.checked,
+        correction_window_days: String(Math.max(0, Math.min(365, +win.value || 0))) } });
       await loadWorkspaces(); toast(t('me.saved')); refresh();
     });
     wrap.append(h('section', { class: 'card-sec' }, h('h2', null, t('group.details')),
-      field(t('spaces.group_name'), name), field(t('spaces.group_desc'), desc), field(t('group.window'), win), save));
+      field(t('spaces.group_name'), name), field(t('spaces.group_desc'), desc),
+      h('label', { class: 'check-line' }, rank, h('span', null, t('group.rankings'), h('small', { class: 'field-hint block' }, t('group.rankings_hint')))),
+      field(t('group.window'), win), save));
   }
   const leave = h('button', { class: 'btn danger-ghost' }, t('group.leave'));
   leave.onclick = busy(leave, async () => {
